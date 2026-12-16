@@ -41,10 +41,12 @@ input[type=range]{width:55%}
     <button id="mTog" class="sel">Aç/Kapat</button>
     <button id="mHold">Basılı tut</button>
   </div>
-  <label>Ses yükseltme <input id="gain" type="range" min="1" max="6" step="0.1" value="2"></label>
+  <label>Ses yükseltme <input id="gain" type="range" min="0.5" max="6" step="0.1" value="1.5"></label>
   <label>Yankı engelleme <input id="aec" type="checkbox"></label>
   <label id="outRow" style="display:none">Ses çıkışı <select id="out" style="max-width:55%"></select></label>
   <label>Gürültü azaltma <input id="ns" type="checkbox"></label>
+  <label>Sessizlik kapısı <input id="gate" type="range" min="3" max="60" step="1" value="15"></label>
+  <label>Otomatik yankı koruması <input id="auto" type="checkbox" checked></label>
 </div>
 
 <script>
@@ -52,7 +54,7 @@ input[type=range]{width:55%}
   var talk=document.getElementById('talk'),lvl=document.getElementById('lvl'),msg=document.getElementById('msg');
   var gainEl=document.getElementById('gain'),aec=document.getElementById('aec'),ns=document.getElementById('ns');
   var mTog=document.getElementById('mTog'),mHold=document.getElementById('mHold');
-  var mode='toggle',ctx=null,stream=null,gainNode=null,analyser=null,raf=null,live=false;
+  var mode='toggle',ctx=null,stream=null,gainNode=null,analyser=null,hp,lp,inAn,gateNode,notches=[],nIdx=0,peakBin=-1,peakCount=0,gateOpen=false,lastLoud=0,raf=null,live=false;
 
   function setMode(m){mode=m;mTog.classList.toggle('sel',m==='toggle');mHold.classList.toggle('sel',m==='hold');if(live)stop();}
   mTog.onclick=function(){setMode('toggle')};
@@ -86,11 +88,18 @@ input[type=range]{width:55%}
       await refreshOut();
       if(outSel.value&&ctx.setSinkId){try{await ctx.setSinkId(outSel.value)}catch(_){}}
       var src=ctx.createMediaStreamSource(stream);
+      hp=ctx.createBiquadFilter();hp.type='highpass';hp.frequency.value=220;
+      lp=ctx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=5000;
+      inAn=ctx.createAnalyser();inAn.fftSize=2048;inAn.smoothingTimeConstant=0;
       gainNode=ctx.createGain();gainNode.gain.value=parseFloat(gainEl.value);
+      gateNode=ctx.createGain();gateNode.gain.value=0;
       var comp=ctx.createDynamicsCompressor();
-      comp.threshold.value=-24;comp.ratio.value=8;
-      analyser=ctx.createAnalyser();analyser.fftSize=256;
-      src.connect(gainNode);gainNode.connect(comp);comp.connect(ctx.destination);comp.connect(analyser);
+      comp.threshold.value=-24;comp.ratio.value=12;
+      notches=[];var prev=lp;
+      for(var k=0;k<6;k++){var nf=ctx.createBiquadFilter();nf.type='peaking';nf.frequency.value=1000;nf.Q.value=40;nf.gain.value=0;prev.connect(nf);prev=nf;notches.push(nf)}
+      src.connect(hp);hp.connect(lp);lp.connect(inAn);
+      prev.connect(gainNode);gainNode.connect(gateNode);gateNode.connect(comp);comp.connect(ctx.destination);
+      nIdx=0;peakBin=-1;peakCount=0;gateOpen=false;lastLoud=0;
       live=true;talk.classList.add('on');
       talk.textContent=mode==='hold'?'KONUŞ…':'KAPAT';
       msg.textContent='Yayın açık. Telefonu hoparlörden uzak tut (yankı olmasın).';
@@ -106,13 +115,34 @@ input[type=range]{width:55%}
     if(ctx)ctx.close();ctx=null;stream=null;
     msg.textContent='Yayın kapalı.';
   }
+  var gateEl=document.getElementById('gate'),autoEl=document.getElementById('auto');
   function meter(){
-    var d=new Uint8Array(analyser.fftSize);
+    var td=new Float32Array(inAn.fftSize),fa=new Float32Array(inAn.frequencyBinCount);
     (function loop(){
       if(!live)return;
-      analyser.getByteTimeDomainData(d);
-      var m=0;for(var i=0;i<d.length;i++){m=Math.max(m,Math.abs(d[i]-128))}
-      lvl.style.width=Math.min(100,m/128*140)+'%';
+      inAn.getFloatTimeDomainData(td);
+      var s=0;for(var i=0;i<td.length;i++)s+=td[i]*td[i];
+      var rms=Math.sqrt(s/td.length);
+      var thr=parseFloat(gateEl.value)/1000,now=performance.now();
+      if(rms>thr){lastLoud=now;gateOpen=true}else if(now-lastLoud>350){gateOpen=false}
+      gateNode.gain.setTargetAtTime(gateOpen?1:0,ctx.currentTime,0.03);
+      lvl.style.width=Math.min(100,rms*500)+'%';
+      if(gateOpen&&autoEl.checked){
+        inAn.getFloatFrequencyData(fa);
+        var bw=ctx.sampleRate/inAn.fftSize,lo=Math.floor(200/bw),hi=Math.floor(5000/bw),pk=lo;
+        for(var b=lo;b<hi;b++){if(fa[b]>fa[pk])pk=b}
+        var sum=0,n=0;
+        for(var j=pk-15;j<=pk+15;j++){if(Math.abs(j-pk)>2&&j>=0&&j<fa.length){sum+=fa[j];n++}}
+        if(fa[pk]>-35&&fa[pk]-sum/n>25){
+          if(Math.abs(pk-peakBin)<=2){peakCount++}else{peakBin=pk;peakCount=1}
+          if(peakCount>=12){
+            var f=pk*bw,t=notches.filter(function(x){return Math.abs(x.frequency.value-f)<f*0.06})[0];
+            if(!t){t=notches[nIdx%notches.length];nIdx++}
+            t.frequency.value=f;t.gain.value=-24;peakCount=0;
+            msg.textContent='Yankı algılandı ve bastırıldı ('+Math.round(f)+' Hz).';
+          }
+        }else{peakCount=0;peakBin=-1}
+      }
       raf=requestAnimationFrame(loop);
     })();
   }
