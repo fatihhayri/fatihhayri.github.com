@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Megafon</title>
+<meta name="claude:search" content="Telefonun mikrofonunu canlı olarak Bluetooth hoparlöre aktaran megafon uygulaması. Büyük bir konuş düğmesi, ses seviyesi ayarı ve yankı engelleme seçeneği var. Megafon, anons veya PA sistemi gibi çalışır.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f6f4ef;--fg:#1d1d1b;--mut:#6b6a64;--card:#fff;--acc:#e2552d;--on:#1f9d55;--bd:#ddd9cf;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#141413;--fg:#f1efe8;--mut:#9a988f;--card:#1f1f1d;--bd:#34332f;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#141413;--fg:#f1efe8;--mut:#9a988f;--card:#1f1f1d;--bd:#34332f;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;align-items:center;padding:20px;gap:18px}
+h1{font-size:22px;margin:4px 0 0}
+p.sub{margin:0;color:var(--mut);font-size:14px;text-align:center}
+#talk{width:min(70vw,260px);aspect-ratio:1;border-radius:50%;border:6px solid var(--bd);background:var(--card);color:var(--fg);font-size:20px;font-weight:700;margin:10px 0;touch-action:none;user-select:none;-webkit-user-select:none;transition:transform .1s,background .2s,border-color .2s}
+#talk.on{background:var(--acc);border-color:var(--acc);color:#fff;transform:scale(1.05)}
+.meter{width:min(90%,420px);height:10px;background:var(--bd);border-radius:6px;overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:var(--on);transition:width .06s}
+.card{width:min(100%,420px);background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+label{display:flex;justify-content:space-between;align-items:center;font-size:15px;gap:12px}
+input[type=range]{width:55%}
+.seg{display:flex;gap:8px}
+.seg button{flex:1;padding:10px;border-radius:10px;border:1px solid var(--bd);background:var(--bg);color:var(--fg);font-size:14px}
+.seg button.sel{background:var(--fg);color:var(--bg)}
+#msg{font-size:13px;color:var(--mut);text-align:center;max-width:420px;min-height:18px}
+</style>
+</head>
+<body>
+<h1>📢 Megafon</h1>
+<p class="sub">Önce telefonu Bluetooth hoparlöre bağla, sonra konuş.</p>
+
+<button id="talk">BAŞLAT</button>
+<div class="meter"><i id="lvl"></i></div>
+<div id="msg">Mikrofon izni istenecek.</div>
+
+<div class="card">
+  <div class="seg">
+    <button id="mTog" class="sel">Aç/Kapat</button>
+    <button id="mHold">Basılı tut</button>
+  </div>
+  <label>Ses yükseltme <input id="gain" type="range" min="1" max="6" step="0.1" value="2"></label>
+  <label>Yankı engelleme <input id="aec" type="checkbox" checked></label>
+  <label>Gürültü azaltma <input id="ns" type="checkbox"></label>
+</div>
+
+<script>
+(function(){
+  var talk=document.getElementById('talk'),lvl=document.getElementById('lvl'),msg=document.getElementById('msg');
+  var gainEl=document.getElementById('gain'),aec=document.getElementById('aec'),ns=document.getElementById('ns');
+  var mTog=document.getElementById('mTog'),mHold=document.getElementById('mHold');
+  var mode='toggle',ctx=null,stream=null,gainNode=null,analyser=null,raf=null,live=false;
+
+  function setMode(m){mode=m;mTog.classList.toggle('sel',m==='toggle');mHold.classList.toggle('sel',m==='hold');if(live)stop();}
+  mTog.onclick=function(){setMode('toggle')};
+  mHold.onclick=function(){setMode('hold')};
+
+  async function start(){
+    if(live)return;
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+      msg.textContent='Bu sayfada mikrofon API’si kapalı (güvenli olmayan bağlam ya da çerçeve kısıtı).';return;
+    }
+    msg.textContent='Mikrofon isteniyor…';
+    try{
+      stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:aec.checked,noiseSuppression:ns.checked,autoGainControl:true}});
+      ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+      await ctx.resume();
+      var src=ctx.createMediaStreamSource(stream);
+      gainNode=ctx.createGain();gainNode.gain.value=parseFloat(gainEl.value);
+      var comp=ctx.createDynamicsCompressor();
+      comp.threshold.value=-24;comp.ratio.value=8;
+      analyser=ctx.createAnalyser();analyser.fftSize=256;
+      src.connect(gainNode);gainNode.connect(comp);comp.connect(ctx.destination);comp.connect(analyser);
+      live=true;talk.classList.add('on');
+      talk.textContent=mode==='hold'?'KONUŞ…':'KAPAT';
+      msg.textContent='Yayın açık. Telefonu hoparlörden uzak tut (yankı olmasın).';
+      meter();
+    }catch(e){
+      msg.textContent='Mikrofon açılamadı ('+(e&&e.name?e.name:'hata')+'). '+(e&&e.name==='NotAllowedError'?'İzin reddedildi ya da bu çerçeve mikrofona izin vermiyor.':'Tarayıcı ayarlarını kontrol et.');
+    }
+  }
+  function stop(){
+    live=false;talk.classList.remove('on');talk.textContent='BAŞLAT';
+    if(raf)cancelAnimationFrame(raf);lvl.style.width='0';
+    if(stream)stream.getTracks().forEach(function(t){t.stop()});
+    if(ctx)ctx.close();ctx=null;stream=null;
+    msg.textContent='Yayın kapalı.';
+  }
+  function meter(){
+    var d=new Uint8Array(analyser.fftSize);
+    (function loop(){
+      if(!live)return;
+      analyser.getByteTimeDomainData(d);
+      var m=0;for(var i=0;i<d.length;i++){m=Math.max(m,Math.abs(d[i]-128))}
+      lvl.style.width=Math.min(100,m/128*140)+'%';
+      raf=requestAnimationFrame(loop);
+    })();
+  }
+  gainEl.oninput=function(){if(gainNode)gainNode.gain.value=parseFloat(gainEl.value)};
+
+  talk.addEventListener('pointerdown',function(e){
+    e.preventDefault();
+    if(mode==='hold')start();
+    else live?stop():start();
+  });
+  ['pointerup','pointerleave','pointercancel'].forEach(function(ev){
+    talk.addEventListener(ev,function(){if(mode==='hold'&&live)stop()});
+  });
+})();
+</script>
+</body>
+</html>
