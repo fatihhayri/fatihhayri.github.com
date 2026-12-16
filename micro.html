@@ -42,7 +42,8 @@ input[type=range]{width:55%}
     <button id="mHold">Basılı tut</button>
   </div>
   <label>Ses yükseltme <input id="gain" type="range" min="1" max="6" step="0.1" value="2"></label>
-  <label>Yankı engelleme <input id="aec" type="checkbox" checked></label>
+  <label>Yankı engelleme <input id="aec" type="checkbox"></label>
+  <label id="outRow" style="display:none">Ses çıkışı <select id="out" style="max-width:55%"></select></label>
   <label>Gürültü azaltma <input id="ns" type="checkbox"></label>
 </div>
 
@@ -56,6 +57,21 @@ input[type=range]{width:55%}
   function setMode(m){mode=m;mTog.classList.toggle('sel',m==='toggle');mHold.classList.toggle('sel',m==='hold');if(live)stop();}
   mTog.onclick=function(){setMode('toggle')};
   mHold.onclick=function(){setMode('hold')};
+  var outSel=document.getElementById('out'),outRow=document.getElementById('outRow');
+  async function refreshOut(){
+    try{
+      if(!(window.AudioContext&&AudioContext.prototype.setSinkId))return;
+      var cur=outSel.value;
+      var devs=(await navigator.mediaDevices.enumerateDevices()).filter(function(d){return d.kind==='audiooutput'});
+      if(!devs.length)return;
+      outSel.innerHTML='';
+      devs.forEach(function(d,i){var o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||('Çıkış '+(i+1));outSel.appendChild(o)});
+      var bt=devs.filter(function(d){return /bluetooth|buds|jbl|speaker|hoparl/i.test(d.label)})[0];
+      if(cur&&devs.some(function(d){return d.deviceId===cur}))outSel.value=cur;else if(bt)outSel.value=bt.deviceId;
+      outRow.style.display='flex';
+    }catch(_){}
+  }
+  outSel.onchange=function(){if(ctx&&ctx.setSinkId){ctx.setSinkId(outSel.value).catch(function(){})}};
 
   async function start(){
     if(live)return;
@@ -64,9 +80,11 @@ input[type=range]{width:55%}
     }
     msg.textContent='Mikrofon isteniyor…';
     try{
-      stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:aec.checked,noiseSuppression:ns.checked,autoGainControl:true}});
+      stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:aec.checked,noiseSuppression:ns.checked,autoGainControl:false}});
       ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
       await ctx.resume();
+      await refreshOut();
+      if(outSel.value&&ctx.setSinkId){try{await ctx.setSinkId(outSel.value)}catch(_){}}
       var src=ctx.createMediaStreamSource(stream);
       gainNode=ctx.createGain();gainNode.gain.value=parseFloat(gainEl.value);
       var comp=ctx.createDynamicsCompressor();
